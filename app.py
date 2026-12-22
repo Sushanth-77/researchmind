@@ -15,6 +15,11 @@ from pathlib import Path
 import gradio as gr
 from dotenv import load_dotenv
 
+try:
+    import spaces
+except ImportError:  # Local runs without Hugging Face ZeroGPU package
+    spaces = None
+
 # Ensure `src/` is importable on Hugging Face Spaces without editable install.
 _SRC_DIR = str(Path(__file__).resolve().parent / "src")
 if _SRC_DIR not in sys.path:
@@ -23,6 +28,11 @@ if _SRC_DIR not in sys.path:
 load_dotenv()
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
+def _gpu_decorator(fn):
+    """Register a ZeroGPU function on HF Spaces; no-op locally."""
+    return spaces.GPU(fn) if spaces is not None else fn
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -63,6 +73,7 @@ def refresh_papers():
         )
 
 
+@_gpu_decorator
 def ingest_uploaded_pdf(file_obj):
     if file_obj is None:
         return "⚠️ Please choose a PDF file first.", *refresh_papers()
