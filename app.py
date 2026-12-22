@@ -9,10 +9,16 @@ strictly in memory via BytesIO so raw papers are never stored in `data/`.
 import ntpath
 import os
 import re
+import sys
 from pathlib import Path
 
 import gradio as gr
 from dotenv import load_dotenv
+
+# Ensure `src/` is importable on Hugging Face Spaces without editable install.
+_SRC_DIR = str(Path(__file__).resolve().parent / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
 load_dotenv()
 
@@ -278,4 +284,4 @@ with gr.Blocks(title="ResearchMind") as demo:
 
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(ssr_mode=False)
