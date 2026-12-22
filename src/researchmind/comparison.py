@@ -37,7 +37,10 @@ def _build_context_block(source_chunks: dict[str, list[RetrievedChunk]]) -> str:
     """Format per-paper retrieved chunks into a labeled context block."""
     sections = []
     for source_file, chunks in source_chunks.items():
-        chunk_texts = "\n\n".join(f"  [chunk {i}] {c.text}" for i, c in enumerate(chunks))
+        chunk_texts = "\n\n".join(
+            f"  [chunk {i}{f', p. {c.page_number}' if c.page_number is not None else ''}] {c.text}"
+            for i, c in enumerate(chunks)
+        )
         sections.append(f"=== Paper: {source_file} ===\n{chunk_texts}")
     return "\n\n".join(sections)
 

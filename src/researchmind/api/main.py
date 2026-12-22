@@ -173,29 +173,25 @@ async def ingest_paper(file: UploadFile, background_tasks: BackgroundTasks) -> I
             detail=f"{safe_filename!r} is already being ingested. Wait for it to complete before re-uploading.",
         )
 
-    papers_dir = DATA_DIR / "papers"
-    papers_dir.mkdir(parents=True, exist_ok=True)
-    pdf_path = papers_dir / safe_filename
-
-    if papers_dir.resolve() not in pdf_path.resolve().parents:
-        raise HTTPException(status_code=400, detail="Invalid filename.")
-
     contents = await file.read()
     if not contents:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    # Guard: enforce upload size limit before writing to disk.
+    # Guard: enforce upload size limit before ingesting.
     if len(contents) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=413,
             detail=f"File too large ({len(contents) / 1_048_576:.1f} MB). Maximum allowed size is {MAX_UPLOAD_BYTES // 1_048_576} MB.",
         )
 
-    pdf_path.write_bytes(contents)
-
     task_id = str(uuid.uuid4())[:8]
     task_store.create_task(task_id, filename=safe_filename)
-    background_tasks.add_task(run_ingestion, task_id, pdf_path)
+    background_tasks.add_task(
+        run_ingestion,
+        task_id,
+        pdf_bytes=contents,
+        filename=safe_filename,
+    )
 
     return IngestResponse(task_id=task_id, filename=safe_filename, status="processing")
 

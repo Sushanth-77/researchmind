@@ -30,7 +30,7 @@ def test_extract_metadata_only_calls_groq_once_across_repeated_calls(tmp_path, m
 
     call_count = {"n": 0}
 
-    def fake_call_groq(messages, caller, max_tokens=800):
+    def fake_call_groq(messages, caller, max_tokens=800, response_format=None):
         call_count["n"] += 1
         return _fake_groq_response()
 
@@ -51,7 +51,7 @@ def test_extract_metadata_cache_is_scoped_per_source_file(tmp_path, monkeypatch)
 
     call_count = {"n": 0}
 
-    def fake_call_groq(messages, caller, max_tokens=800):
+    def fake_call_groq(messages, caller, max_tokens=800, response_format=None):
         call_count["n"] += 1
         return _fake_groq_response()
 

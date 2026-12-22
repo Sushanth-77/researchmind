@@ -39,10 +39,11 @@ class QAResult:
 
 
 def _build_context_block(chunks: list[RetrievedChunk]) -> str:
-    """Format retrieved chunks into a numbered context block for the prompt."""
+    """Format retrieved chunks into a numbered context block with page provenance."""
     parts = []
     for i, chunk in enumerate(chunks):
-        parts.append(f"[chunk {i}] (source: {chunk.source_file})\n{chunk.text}")
+        page_label = f", p. {chunk.page_number}" if chunk.page_number is not None else ""
+        parts.append(f"[chunk {i}] (source: {chunk.source_file}{page_label})\n{chunk.text}")
     return "\n\n".join(parts)
 
 

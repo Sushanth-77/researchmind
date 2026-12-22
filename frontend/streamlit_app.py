@@ -1,24 +1,15 @@
 """
-ResearchMind Streamlit frontend.
+ResearchMind Streamlit frontend (self-contained, Hugging Face Spaces ready).
 
-Talks to the FastAPI backend over HTTP. Chat history is kept in
-st.session_state and sent to the backend on every turn so follow-up
-questions can be resolved against prior context.
+Calls the ResearchMind Python orchestration pipeline directly in-process —
+no separate FastAPI server, no Docker container, and uploaded PDFs are parsed
+strictly in memory via BytesIO so they are never saved to local disk.
 """
 
-import time
+import ntpath
+import re
 
 import streamlit as st
-
-from researchmind.frontend.api_client import (
-    APIError,
-    check_health,
-    delete_paper,
-    get_ingest_status,
-    ingest_paper,
-    list_papers,
-    run_query,
-)
 
 st.set_page_config(page_title="ResearchMind", page_icon="📚", layout="wide")
 
@@ -27,50 +18,61 @@ if "chat_history" not in st.session_state:
 if "pending_delete" not in st.session_state:
     st.session_state.pending_delete = None
 
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
-def _show_api_error(exc: APIError) -> None:
-    if exc.status_code == 0:
-        st.error(f"⚠️ {exc.detail}")
-    else:
-        st.error(f"**{exc.error}** (HTTP {exc.status_code}): {exc.detail}")
+def _sanitize_filename(filename: str) -> str:
+    basename = ntpath.basename(filename or "")
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", basename)
+    return safe or "paper.pdf"
 
 
 st.title("📚 ResearchMind")
-st.caption("Multi-agent research paper analysis — powered by Groq, Chroma, and LangGraph.")
+st.caption(
+    "Grounded multi-agent research paper analysis — "
+    "Groq · Hybrid BM25 + Dense RRF · ChromaDB · LangGraph"
+)
 
-if not check_health():
+try:
+    from researchmind.graph import run_query
+    from researchmind.ingestion import ingest_pdf_bytes
+    from researchmind.vectorstore import delete_source, list_source_files, store_chunks
+except EnvironmentError as exc:
     st.error(
-        "⚠️ Cannot reach the backend API. Start it with:\n\n"
-        "`uvicorn researchmind.api.main:app --reload --port 8000`\n\n"
-        "then refresh this page."
+        f"⚠️ Configuration error: {exc}\n\n"
+        "Set `GROQ_API_KEY` in your `.env` file (local) or in "
+        "**Space Settings → Secrets** (Hugging Face Spaces)."
     )
     st.stop()
 
-tab_papers, tab_chat, tab_compare = st.tabs(["📄 Papers", "💬 Ask a Question", "🔍 Compare Papers"])
+tab_papers, tab_chat, tab_compare = st.tabs(
+    ["📄 Papers", "💬 Ask a Question", "🔍 Compare Papers"]
+)
 
 with tab_papers:
     st.subheader("Upload a paper")
+    st.caption("PDFs are parsed directly in memory — raw files are never saved to disk.")
     uploaded_file = st.file_uploader("Choose a PDF", type=["pdf"])
 
     if uploaded_file is not None and st.button("Ingest this paper"):
-        try:
-            response = ingest_paper(uploaded_file.name, uploaded_file.getvalue())
-            task_id = response["task_id"]
+        pdf_bytes = uploaded_file.getvalue()
+        safe_name = _sanitize_filename(uploaded_file.name)
 
-            with st.spinner(f"Ingesting {uploaded_file.name}..."):
-                status = "processing"
-                while status == "processing":
-                    time.sleep(1)
-                    status_response = get_ingest_status(task_id)
-                    status = status_response["status"]
-
-            if status == "completed":
-                st.success(f"✅ Ingested {uploaded_file.name} ({status_response['chunks_created']} chunks created).")
-            else:
-                st.error(f"❌ Ingestion failed: {status_response['error']}")
-        except APIError as exc:
-            _show_api_error(exc)
+        if len(pdf_bytes) > MAX_UPLOAD_BYTES:
+            st.error(
+                f"❌ File too large ({len(pdf_bytes) / 1_048_576:.1f} MB). "
+                f"Max allowed is {MAX_UPLOAD_BYTES // 1_048_576} MB."
+            )
+        else:
+            with st.spinner(f"Parsing & embedding {safe_name}..."):
+                try:
+                    chunks = ingest_pdf_bytes(pdf_bytes, source_file=safe_name)
+                    store_chunks(chunks)
+                    st.success(
+                        f"✅ Ingested **{safe_name}** ({len(chunks)} page-tagged chunks created)."
+                    )
+                except Exception as exc:
+                    st.error(f"❌ Ingestion failed: {exc}")
 
     st.divider()
     st.subheader("Papers in the store")
@@ -79,23 +81,21 @@ with tab_papers:
         st.rerun()
 
     try:
-        papers = list_papers()
+        papers = list_source_files()
         if papers:
             for paper in papers:
                 col_name, col_btn = st.columns([6, 1])
                 col_name.write(f"- {paper}")
 
-                # Two-step delete: arm with 🗑️, confirm with a warning button.
-                # This prevents accidental deletion with a single mis-click.
                 if st.session_state.pending_delete == paper:
                     if col_btn.button("✅ Confirm", key=f"confirm_{paper}", type="primary"):
                         try:
-                            result = delete_paper(paper)
-                            st.success(f"🗑️ Deleted '{paper}' ({result['chunks_deleted']} chunks removed).")
+                            deleted = delete_source(paper)
+                            st.success(f"🗑️ Deleted '{paper}' ({deleted} chunks removed).")
                             st.session_state.pending_delete = None
                             st.rerun()
-                        except APIError as exc:
-                            _show_api_error(exc)
+                        except Exception as exc:
+                            st.error(f"⚠️ Could not delete '{paper}': {exc}")
                             st.session_state.pending_delete = None
                 else:
                     if col_btn.button("🗑️", key=f"delete_{paper}", help=f"Delete {paper}"):
@@ -103,15 +103,14 @@ with tab_papers:
                         st.rerun()
         else:
             st.info("No papers ingested yet. Upload one above to get started.")
-    except APIError as exc:
-        _show_api_error(exc)
+    except Exception as exc:
+        st.error(f"⚠️ Error listing papers: {exc}")
 
 with tab_chat:
     st.subheader("Ask anything about your ingested papers")
     st.caption(
-        "Routes automatically based on your question. Follow-ups like "
-        "'what about the polite one?' use the conversation so far to "
-        "figure out what you mean."
+        "Automatically routes across Q&A, metadata extraction, comparison, "
+        "trend/gap analysis, literature survey, and entity queries."
     )
 
     if st.button("🗑️ Clear conversation"):
@@ -122,13 +121,16 @@ with tab_chat:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
             if message["role"] == "assistant" and message.get("intent"):
-                st.caption(f"Intent: `{message['intent']}` | Sources: {message.get('source_files', [])}")
+                st.caption(
+                    f"Intent: `{message['intent']}` | Sources: {message.get('source_files', [])}"
+                )
 
     user_query = st.chat_input("Ask a question...")
 
     if user_query:
         history_payload = [
-            {"role": m["role"], "content": m["content"]} for m in st.session_state.chat_history
+            {"role": m["role"], "content": m["content"]}
+            for m in st.session_state.chat_history
         ]
 
         st.session_state.chat_history.append({"role": "user", "content": user_query})
@@ -138,31 +140,37 @@ with tab_chat:
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 try:
-                    result = run_query(user_query, history_payload)
-                    st.markdown(result["answer"])
-                    st.caption(f"Intent: `{result['intent']}` | Sources: {result['source_files']}")
+                    result = run_query(user_query, conversation_history=history_payload)
+                    decision = result["planner"]["decision"]
+                    answer = result["final_answer"]
+
+                    st.markdown(answer)
+                    st.caption(
+                        f"Intent: `{decision.intent}` | Sources: {decision.source_files}"
+                    )
                     st.session_state.chat_history.append({
                         "role": "assistant",
-                        "content": result["answer"],
-                        "intent": result["intent"],
-                        "source_files": result["source_files"],
+                        "content": answer,
+                        "intent": decision.intent,
+                        "source_files": decision.source_files,
                     })
-                except APIError as exc:
-                    _show_api_error(exc)
-                    st.session_state.chat_history.append({"role": "assistant", "content": f"⚠️ Error: {exc.detail}"})
+                except Exception as exc:
+                    st.error(f"⚠️ {exc}")
+                    st.session_state.chat_history.append(
+                        {"role": "assistant", "content": f"⚠️ Error: {exc}"}
+                    )
 
 with tab_compare:
     st.subheader("Compare papers")
     st.caption(
-        "Select two or more papers to compare. Explicitly naming them here is "
-        "more reliable than typing a free-form comparison request, since it "
-        "removes any ambiguity in which papers should be included."
+        "Select two or more papers to compare side by side. Explicitly naming them "
+        "removes ambiguity in which papers should be included."
     )
 
     try:
-        available_papers = list_papers()
-    except APIError as exc:
-        _show_api_error(exc)
+        available_papers = list_source_files()
+    except Exception as exc:
+        st.error(f"⚠️ Error loading papers: {exc}")
         available_papers = []
 
     if len(available_papers) < 2:
@@ -176,12 +184,13 @@ with tab_compare:
         aspect = st.text_input("What aspect should be compared?", value="methodologies")
 
         if st.button("Compare", disabled=len(selected) < 2):
-            papers_list = ", ".join(selected[:-1]) + f", and {selected[-1]}" if len(selected) > 2 else " and ".join(selected)
+            papers_list = (
+                ", ".join(selected[:-1]) + f", and {selected[-1]}"
+                if len(selected) > 2
+                else " and ".join(selected)
+            )
             comparison_query = f"Compare the {aspect} of {papers_list}"
 
-            # Pass the full conversation history so follow-up comparisons
-            # ("now compare their datasets instead") can resolve against the
-            # prior comparison turn — previously this always sent empty history.
             history_payload = [
                 {"role": m["role"], "content": m["content"]}
                 for m in st.session_state.chat_history
@@ -190,25 +199,29 @@ with tab_compare:
             with st.spinner(f"Comparing {len(selected)} papers..."):
                 try:
                     result = run_query(comparison_query, history_payload)
-                    st.markdown(result["answer"])
-                    st.caption(f"Intent: `{result['intent']}` | Sources: {result['source_files']}")
+                    decision = result["planner"]["decision"]
+                    answer = result["final_answer"]
 
-                    # Append to chat_history so the Chat tab can reference
-                    # this comparison in follow-up questions.
-                    st.session_state.chat_history.append({"role": "user", "content": comparison_query})
+                    st.markdown(answer)
+                    st.caption(
+                        f"Intent: `{decision.intent}` | Sources: {decision.source_files}"
+                    )
+
+                    st.session_state.chat_history.append(
+                        {"role": "user", "content": comparison_query}
+                    )
                     st.session_state.chat_history.append({
                         "role": "assistant",
-                        "content": result["answer"],
-                        "intent": result["intent"],
-                        "source_files": result["source_files"],
+                        "content": answer,
+                        "intent": decision.intent,
+                        "source_files": decision.source_files,
                     })
 
-                    if len(result["source_files"]) != len(selected):
+                    if len(decision.source_files) != len(selected):
                         st.warning(
                             f"⚠️ You selected {len(selected)} papers, but the response only used "
-                            f"{len(result['source_files'])}. The Planner may not have picked up all "
-                            f"of them from the phrasing — try naming fewer papers per comparison if "
-                            f"this happens often."
+                            f"{len(decision.source_files)}. Try naming fewer papers per comparison "
+                            f"if this happens often."
                         )
-                except APIError as exc:
-                    _show_api_error(exc)
+                except Exception as exc:
+                    st.error(f"⚠️ {exc}")

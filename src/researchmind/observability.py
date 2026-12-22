@@ -68,6 +68,7 @@ def call_groq(
     caller: str,
     max_tokens: int = 500,
     temperature: float = 0.0,
+    response_format: dict | None = None,
 ) -> GroqCallResult:
     """
     Call Groq's chat completion endpoint with structured logging and
@@ -80,15 +81,19 @@ def call_groq(
     client = _get_groq_client()
     last_exception: Exception | None = None
 
+    request_kwargs = {
+        "model": GROQ_MODEL,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    if response_format is not None:
+        request_kwargs["response_format"] = response_format
+
     for attempt in range(1, MAX_RETRIES + 1):
         start = time.perf_counter()
         try:
-            response = client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-            )
+            response = client.chat.completions.create(**request_kwargs)
         except RETRYABLE_EXCEPTIONS as exc:
             latency = time.perf_counter() - start
             last_exception = exc
@@ -146,9 +151,7 @@ def _log_entry(
     retry_attempts: int = 1,
     error: str | None = None,
 ) -> None:
-    """Append one structured JSON line per Groq call attempt to the log file."""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-
+    """Emit one structured JSON line per Groq call attempt to stdout."""
     entry = {
         "timestamp": time.time(),
         "caller": caller,
@@ -162,5 +165,4 @@ def _log_entry(
         "error": error,
     }
 
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    print(json.dumps(entry), flush=True)

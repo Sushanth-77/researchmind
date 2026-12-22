@@ -98,6 +98,7 @@ def plan(query: str, available_files: list[str], file_titles: dict[str, str] | N
             messages=messages,
             caller=f"planner.plan[attempt={attempt}]",
             max_tokens=300,
+            response_format={"type": "json_object"},
         )
         raw_output = result.content
         cleaned = strip_code_fences(raw_output)

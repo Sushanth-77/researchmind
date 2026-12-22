@@ -74,7 +74,15 @@ def store_chunks(chunks: list[Chunk]) -> None:
     ids = [f"{c.source_file}::{c.chunk_index}" for c in chunks]
     documents = [c.text for c in chunks]
     metadatas = [
-        {"source_file": c.source_file, "chunk_index": c.chunk_index}
+        (
+            {
+                "source_file": c.source_file,
+                "chunk_index": c.chunk_index,
+                "page_number": c.page_number,
+            }
+            if c.page_number is not None
+            else {"source_file": c.source_file, "chunk_index": c.chunk_index}
+        )
         for c in chunks
     ]
     embeddings = embed_texts(documents)
@@ -153,4 +161,4 @@ def delete_source(source_file: str) -> int:
     # always gets fresh extraction rather than serving stale cached data.
     delete_value("paper_metadata", source_file)
 
-    return chunk_count
+    return chunk_count

@@ -1,88 +1,74 @@
+---
+title: ResearchMind
+emoji: 📚
+colorFrom: blue
+colorTo: indigo
+sdk: gradio
+sdk_version: 5.20.0
+app_file: app.py
+pinned: false
+---
+
 # ResearchMind
 
-A multi-agent research-paper analysis platform built entirely on free-tier
-tools: Groq (LLM inference), local sentence-transformers (embeddings),
-ChromaDB (vector store), Neo4j (knowledge graph), and LangGraph (agent
-orchestration).
+A grounded multi-agent research-paper analysis platform built on free-tier
+tools: **Groq** (LLM inference with structured JSON mode), local
+**sentence-transformers** (embeddings), **ChromaDB** (vector store with true
+full-corpus BM25 + dense RRF hybrid retrieval), and **LangGraph**
+(multi-agent orchestration).
 
-Ingest PDFs, ask grounded questions, extract structured metadata, compare
-papers, generate literature-review summaries, query a knowledge graph of
-papers/authors/methods, and drive it all from a Streamlit UI, a FastAPI
-backend, or an MCP server.
+Upload PDFs, ask grounded questions with page-level citations and explicit
+refusal, extract structured metadata, compare multiple papers, generate
+literature-review summaries, and query cross-paper entities (shared authors,
+metrics, and corpus summary) — all from a single stateless Streamlit app ready
+for **Hugging Face Spaces** (no Docker, no Neo4j, no uploaded PDFs saved to disk).
 
 [![Tests](https://github.com/Sushanth-77/researchmind/actions/workflows/tests.yml/badge.svg)](https://github.com/Sushanth-77/researchmind/actions/workflows/tests.yml)
 
 ---
 
-
 ## Features
 
-- **PDF ingestion & chunking** — overlapping character chunks via `pypdf`
-- **Grounded RAG Q&A** — hybrid BM25 + embedding retrieval, explicit
-  refusal when context is insufficient, chunk-level citation
+- **In-memory PDF ingestion** — parses PDFs via `io.BytesIO` (never writes
+  uploaded PDFs to local disk) with boundary-aware chunking and `page_number`
+  metadata
+- **True hybrid RAG Q&A** — full-corpus BM25 + dense cosine search fused with
+  Reciprocal Rank Fusion (RRF), explicit refusal when context is insufficient,
+  and page-tagged chunk citations
 - **Structured metadata extraction** — Pydantic-validated title, authors,
-  methodology, dataset, evaluation metrics, with retry/repair on
-  malformed LLM output
-- **Multi-paper comparison** — 2 or more papers, per-paper filtered
-  retrieval, cross-paper attribution
-- **Multi-agent orchestration** — Planner, Extractor, QA, Analysis,
-  Survey, and Knowledge Graph agents coordinated via LangGraph, with
-  isolated per-agent state namespaces
-- **Multi-turn conversation memory** — follow-up questions resolved
-  against chat history before routing
-- **Cross-paper analysis & survey generation** — trend/gap detection and
-  literature-review synthesis
-- **Neo4j knowledge graph** — Paper/Author/Methodology/Dataset/Metric
-  schema; shared-author and metric-based structural queries
-- **Resilience** — Groq call retry/backoff with structured JSONL logging
-  (tokens, latency, retry counts) for every LLM call
-- **FastAPI backend** — background ingestion, duplicate/size guards,
-  paper deletion, persistent SQLite task store, uniform REST API
-- **Streamlit frontend** — paper upload with ingestion status polling,
-  chat with history, multi-paper comparison, per-paper delete button
-- **MCP server** — exposes arXiv search/ingest and paper Q&A as MCP tools
-- **Docker Compose** — full stack (backend, frontend, Neo4j) containerized
-- **Testing** — pytest unit suite (corpus-independent) + corpus-aware
-  regression eval harness
+  methodology, dataset, and evaluation metrics using Groq's native JSON mode
+  with retry/repair and caching
+- **Multi-paper comparison** — per-paper filtered hybrid retrieval with clear
+  cross-paper attribution and page provenance
+- **Multi-agent orchestration** — Contextualizer, Planner, Extractor, QA,
+  Analysis, Survey, and Entity/Graph agents compiled once via LangGraph
+- **In-process entity queries** — shared authors, papers-by-metric, and corpus
+  summary computed directly over cached metadata (replaces external Neo4j)
+- **Multi-turn conversation memory** — follow-up questions resolved against
+  chat history before routing
+- **Cloud-friendly observability** — Groq call retry/backoff with structured
+  JSON logging to `stdout` (no local log file leaks)
+- **Optional FastAPI REST API** — still available in `src/researchmind/api/`
+  for programmatic integrations (also updated to in-memory ingestion)
+- **Optional MCP server** — install with `pip install -e ".[mcp]"` for local
+  Claude Desktop stdio integration
 
 ## Architecture
 
 ```
-PDF → ingestion → ChromaDB (vectors) ─┐
-                                       ├─→ LangGraph orchestration ─→ Groq
-Neo4j (knowledge graph) ───────────────┘         │
-                                                  ▼
-                    FastAPI backend ←→ Streamlit frontend
-                          │
-              MCP server (stdio; usable from Claude Desktop
-              or any MCP-compatible host)
+PDF upload (BytesIO, in memory)
+        │
+        ▼
+  page-tagged chunking ──→ ChromaDB (vectors) + BM25 (full corpus)
+                                    │
+                                    ▼ (RRF hybrid fusion)
+                   LangGraph (compiled singleton) ──→ Groq (JSON mode)
+                                    │
+                                    ▼
+                 Streamlit App (`app.py`, HF Spaces ready)
 ```
 
-## Stack
-
-| Layer | Tool |
-|---|---|
-| LLM inference | Groq — `llama-3.3-70b-versatile` |
-| Embeddings | `sentence-transformers` (local, CPU) |
-| Vector store | ChromaDB (local, persistent, cosine + BM25 hybrid) |
-| Knowledge graph | Neo4j Community Edition |
-| Orchestration | LangGraph |
-| Backend | FastAPI |
-| Frontend | Streamlit |
-| Protocol integration | MCP (Model Context Protocol) |
-| Observability | Structured JSONL logging + optional LangSmith tracing |
-| Containerization | Docker Compose (CPU-only torch) |
-| Testing | pytest + corpus-aware regression eval harness |
-
-## Setup
-
-### Prerequisites
-- Python 3.10+
-- A free Groq API key: https://console.groq.com/keys
-- (Optional, for knowledge graph) Neo4j Desktop: https://neo4j.com/download/
-- (Optional, for containerized deployment) Docker Desktop
-
-### Local development
+## Quick Start (Local)
 
 ```powershell
 python -m venv .venv
@@ -90,102 +76,26 @@ python -m venv .venv
 pip install -e ".[dev]"
 
 copy .env.example .env
-# edit .env with your real GROQ_API_KEY (and NEO4J_PASSWORD if using the graph)
+# add your GROQ_API_KEY in .env
+
+python app.py
 ```
 
-Verify the base setup:
-```powershell
-python scripts/test_groq.py
-python scripts/test_embeddings.py
-```
+## Deploy to Hugging Face Spaces (Free)
 
-Ingest a paper and try the pipeline end to end:
-```powershell
-python scripts/test_vectorstore.py your_paper.pdf
-python scripts/run_graph.py "What does this paper find?"
-```
+1. Create a new **Space** on Hugging Face with SDK set to **Gradio** (Blank template).
+2. Push this repository (or upload the files).
+3. In **Space Settings → Variables and secrets**, add:
+   - `GROQ_API_KEY` = your Groq API key
+4. Hugging Face automatically reads the YAML header in this `README.md`,
+   installs `requirements.txt` (CPU-only PyTorch), and runs `app.py`.
 
-Run the backend and frontend (two terminals):
-```powershell
-uvicorn researchmind.api.main:app --reload --port 8000
-streamlit run frontend/streamlit_app.py
-```
+> **Note:** On free Hugging Face Spaces, local ChromaDB/SQLite state lives on
+> ephemeral storage and resets when the Space restarts. Uploaded PDFs themselves
+> are never written to disk at all.
 
-Note: don't run a local `streamlit run` / `uvicorn` at the same time as
-the Docker stack below — both default to the same ports and will conflict.
-
-### Docker (full stack)
+## Optional: Run Tests
 
 ```powershell
-docker compose build
-docker compose up -d
-docker compose ps
-```
-
-Backend: http://localhost:8000/health · Frontend: http://localhost:8501
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for full Docker instructions, known
-limitations, and public-hosting notes.
-
-### Testing
-
-```powershell
-# Unit tests — no external services required
 pytest tests/ -v
-
-# Regression eval harness — requires your ingested corpus
-python scripts/run_eval.py
-```
-
-### MCP server
-
-Tested against a standalone MCP client (`scripts/test_mcp_client.py`) —
-lists tools, searches arXiv, and reads the ingested-papers resource over
-stdio. To try it with Claude Desktop, add to
-`%APPDATA%\Claude\claude_desktop_config.json`:
-```json
-{
-  "mcpServers": {
-    "researchmind": {
-      "command": "C:\\path\\to\\researchmind\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "researchmind.mcp_server"]
-    }
-  }
-}
-```
-
-## Project Structure
-
-```
-researchmind/
-├── src/researchmind/
-│   ├── agents/               # Planner, Extractor, QA, Analysis, Survey, Graph agents
-│   ├── api/                  # FastAPI backend (main, schemas, task_store, ingestion_service)
-│   ├── frontend/             # Streamlit HTTP client
-│   ├── ingestion.py          # PDF parsing & chunking
-│   ├── embeddings.py         # Local embedding model (singleton)
-│   ├── vectorstore.py        # ChromaDB wrapper (singleton client + collection)
-│   ├── retrieval.py          # Hybrid BM25 + embedding retrieval
-│   ├── qa.py                 # Grounded generation
-│   ├── comparison.py         # Multi-paper comparison
-│   ├── metadata_extraction.py
-│   ├── analysis.py           # Cross-paper trend/gap detection
-│   ├── survey.py             # Literature review synthesis
-│   ├── knowledge_graph.py    # Neo4j integration
-│   ├── conversation.py       # Multi-turn query resolution
-│   ├── observability.py      # Groq call logging + retry/backoff (singleton client)
-│   ├── kv_store.py           # Persistent SQLite-backed key-value store
-│   ├── utils.py              # Shared utilities (strip_code_fences)
-│   ├── schemas.py            # Core Pydantic schemas (PaperMetadata, PlannerDecision)
-│   ├── graph.py              # LangGraph state machine
-│   ├── graph_nodes.py        # Agent node functions + intent routing
-│   ├── graph_state.py        # TypedDict state definition
-│   ├── mcp_server.py         # MCP tool/resource exposure
-│   └── arxiv_client.py       # arXiv search/download
-├── frontend/streamlit_app.py
-├── tests/                    # pytest unit suite
-├── eval/test_cases.json      # Regression eval cases
-├── scripts/                  # CLI entry points for every capability
-├── Dockerfile.backend / Dockerfile.frontend / docker-compose.yml
-└── DEPLOYMENT.md
 ```

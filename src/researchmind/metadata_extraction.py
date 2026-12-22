@@ -106,6 +106,7 @@ def extract_metadata(source_file: str) -> PaperMetadata:
             messages=messages,
             caller=f"metadata_extraction.extract_metadata[attempt={attempt}]",
             max_tokens=800,
+            response_format={"type": "json_object"},
         )
         raw_output = result.content
         cleaned = strip_code_fences(raw_output)

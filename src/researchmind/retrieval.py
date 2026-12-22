@@ -1,17 +1,16 @@
 """
 Semantic + keyword hybrid retrieval over the Chroma vector store.
 
-Retrieves an oversampled candidate pool via Chroma's cosine search, then
-re-ranks that pool using BM25 keyword scoring fused with the embedding
-ranking via Reciprocal Rank Fusion (RRF). This catches cases pure
-embedding search can miss — an exact number, acronym, or rare term that
-scores well on keyword overlap but not necessarily as the top embedding
-match — while keeping cost bounded: BM25 only ever runs over a small
-candidate pool (top_k * OVERSAMPLE_FACTOR), never the whole collection.
+Runs BOTH dense cosine similarity search and BM25 keyword search over the
+full scoped corpus (whole collection or single source_file), then fuses the
+two ranked candidate lists using Reciprocal Rank Fusion (RRF). Running BM25
+over the full corpus (not just the top vector hits) ensures exact terms,
+acronyms, numbers, and metric names that embeddings miss can still surface.
 """
 
 import re
 from dataclasses import dataclass
+from typing import Optional
 
 from rank_bm25 import BM25Okapi
 
@@ -25,100 +24,149 @@ RRF_K = 60  # standard Reciprocal Rank Fusion smoothing constant
 
 @dataclass
 class RetrievedChunk:
-    """A chunk returned from retrieval, with its embedding similarity score."""
+    """A chunk returned from retrieval, with optional page provenance."""
 
     text: str
     source_file: str
     chunk_index: int
     distance: float
+    page_number: Optional[int] = None
 
 
 def _tokenize(text: str) -> list[str]:
-    """Simple lowercase word tokenizer for BM25 — no stemming/stopwords needed at this scale."""
+    """Simple lowercase word tokenizer for BM25."""
     return re.findall(r"\w+", text.lower())
 
 
-def _rerank_hybrid(query: str, candidates: list[RetrievedChunk], top_k: int) -> list[RetrievedChunk]:
-    """
-    Re-rank an embedding-retrieved candidate pool (already sorted best-first
-    by cosine distance) using RRF over that embedding rank and a BM25
-    keyword rank computed just for this pool.
-    """
-    if len(candidates) <= top_k:
-        return candidates
+def _chunk_id(chunk: RetrievedChunk) -> tuple[str, int]:
+    return (chunk.source_file, chunk.chunk_index)
 
-    tokenized_corpus = [_tokenize(c.text) for c in candidates]
+
+def _rrf_fuse(
+    vector_candidates: list[RetrievedChunk],
+    bm25_candidates: list[RetrievedChunk],
+    top_k: int,
+) -> list[RetrievedChunk]:
+    """Fuse dense and BM25 rankings using Reciprocal Rank Fusion (RRF)."""
+    scores: dict[tuple[str, int], float] = {}
+    by_id: dict[tuple[str, int], RetrievedChunk] = {}
+
+    for rank, chunk in enumerate(vector_candidates):
+        cid = _chunk_id(chunk)
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (RRF_K + rank)
+        by_id.setdefault(cid, chunk)
+
+    for rank, chunk in enumerate(bm25_candidates):
+        cid = _chunk_id(chunk)
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (RRF_K + rank)
+        by_id.setdefault(cid, chunk)
+
+    ranked_ids = sorted(scores.keys(), key=lambda cid: -scores[cid])
+    return [by_id[cid] for cid in ranked_ids[:top_k]]
+
+
+def _bm25_rank_corpus(
+    query: str,
+    documents: list[str],
+    metadatas: list[dict],
+    pool_size: int,
+) -> list[RetrievedChunk]:
+    """Score the full scoped corpus with BM25 and return top pool_size chunks."""
+    if not documents:
+        return []
+
+    tokenized_corpus = [_tokenize(doc) for doc in documents]
     bm25 = BM25Okapi(tokenized_corpus)
     bm25_scores = bm25.get_scores(_tokenize(query))
 
-    bm25_ranks = {
-        idx: rank
-        for rank, idx in enumerate(sorted(range(len(candidates)), key=lambda i: -bm25_scores[i]))
-    }
+    ranked_indices = sorted(
+        range(len(documents)), key=lambda i: -bm25_scores[i]
+    )[:pool_size]
 
-    def rrf_score(embedding_rank: int) -> float:
-        return 1 / (RRF_K + embedding_rank) + 1 / (RRF_K + bm25_ranks[embedding_rank])
+    return [
+        RetrievedChunk(
+            text=documents[i],
+            source_file=metadatas[i]["source_file"],
+            chunk_index=metadatas[i]["chunk_index"],
+            distance=1.0,
+            page_number=metadatas[i].get("page_number"),
+        )
+        for i in ranked_indices
+        if bm25_scores[i] > 0
+    ]
 
-    ranked_indices = sorted(range(len(candidates)), key=lambda i: -rrf_score(i))
-    return [candidates[i] for i in ranked_indices[:top_k]]
+
+def _retrieve_hybrid(
+    query: str,
+    top_k: int,
+    source_file: Optional[str] = None,
+) -> list[RetrievedChunk]:
+    """Shared true-hybrid retrieval path for global and single-paper queries."""
+    if not query or not query.strip():
+        raise ValueError("Query cannot be empty.")
+
+    collection = get_collection()
+    where = {"source_file": source_file} if source_file is not None else None
+
+    if where is not None:
+        all_items = collection.get(where=where, include=["documents", "metadatas"])
+        if not all_items["ids"]:
+            raise ValueError(f"No chunks found for source_file: {source_file}")
+    else:
+        if collection.count() == 0:
+            raise ValueError("Vector store is empty. Ingest and store a paper before retrieving.")
+        all_items = collection.get(include=["documents", "metadatas"])
+
+    total_docs = len(all_items["ids"])
+    pool_size = min(top_k * OVERSAMPLE_FACTOR, total_docs)
+    query_embedding = embed_texts([query])[0]
+
+    query_kwargs = {"query_embeddings": [query_embedding], "n_results": pool_size}
+    if where is not None:
+        query_kwargs["where"] = where
+
+    results = collection.query(**query_kwargs)
+    vector_candidates = [
+        RetrievedChunk(
+            text=doc,
+            source_file=meta["source_file"],
+            chunk_index=meta["chunk_index"],
+            distance=dist,
+            page_number=meta.get("page_number"),
+        )
+        for doc, meta, dist in zip(
+            results["documents"][0],
+            results["metadatas"][0],
+            results["distances"][0],
+        )
+    ]
+
+    bm25_candidates = _bm25_rank_corpus(
+        query,
+        all_items["documents"],
+        all_items["metadatas"],
+        pool_size=pool_size,
+    )
+
+    if not bm25_candidates:
+        return vector_candidates[:top_k]
+
+    return _rrf_fuse(vector_candidates, bm25_candidates, top_k=top_k)
 
 
 def retrieve(query: str, top_k: int = DEFAULT_TOP_K) -> list[RetrievedChunk]:
     """
-    Retrieve the top_k most relevant chunks to a query using hybrid
-    (embedding + BM25) ranking over the whole collection.
-
-    Raises:
-        ValueError: if query is empty/whitespace, or the collection has no stored chunks.
+    Retrieve the top_k most relevant chunks across the entire collection
+    using true hybrid (dense + full-corpus BM25) RRF ranking.
     """
-    if not query or not query.strip():
-        raise ValueError("Query cannot be empty.")
-
-    collection = get_collection()
-    if collection.count() == 0:
-        raise ValueError("Vector store is empty. Ingest and store a paper before retrieving.")
-
-    pool_size = min(top_k * OVERSAMPLE_FACTOR, collection.count())
-    query_embedding = embed_texts([query])[0]
-
-    results = collection.query(query_embeddings=[query_embedding], n_results=pool_size)
-
-    candidates = [
-        RetrievedChunk(text=doc, source_file=meta["source_file"], chunk_index=meta["chunk_index"], distance=dist)
-        for doc, meta, dist in zip(results["documents"][0], results["metadatas"][0], results["distances"][0])
-    ]
-
-    return _rerank_hybrid(query, candidates, top_k)
+    return _retrieve_hybrid(query, top_k=top_k, source_file=None)
 
 
-def retrieve_from_source(query: str, source_file: str, top_k: int = DEFAULT_TOP_K) -> list[RetrievedChunk]:
+def retrieve_from_source(
+    query: str, source_file: str, top_k: int = DEFAULT_TOP_K
+) -> list[RetrievedChunk]:
     """
-    Retrieve the top_k most relevant chunks to a query, restricted to a
-    single paper, using the same hybrid ranking as retrieve().
-
-    Raises:
-        ValueError: if query is empty, or no chunks exist for source_file.
+    Retrieve the top_k most relevant chunks restricted to a single paper
+    using true hybrid (dense + full-paper BM25) RRF ranking.
     """
-    if not query or not query.strip():
-        raise ValueError("Query cannot be empty.")
-
-    collection = get_collection()
-    matching = collection.get(where={"source_file": source_file})
-    if not matching["ids"]:
-        raise ValueError(f"No chunks found for source_file: {source_file}")
-
-    pool_size = min(top_k * OVERSAMPLE_FACTOR, len(matching["ids"]))
-    query_embedding = embed_texts([query])[0]
-
-    results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=pool_size,
-        where={"source_file": source_file},
-    )
-
-    candidates = [
-        RetrievedChunk(text=doc, source_file=meta["source_file"], chunk_index=meta["chunk_index"], distance=dist)
-        for doc, meta, dist in zip(results["documents"][0], results["metadatas"][0], results["distances"][0])
-    ]
-
-    return _rerank_hybrid(query, candidates, top_k)
+    return _retrieve_hybrid(query, top_k=top_k, source_file=source_file)

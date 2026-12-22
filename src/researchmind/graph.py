@@ -52,6 +52,17 @@ def build_graph():
     return graph.compile()
 
 
+_compiled_graph = None
+
+
+def _get_graph():
+    """Compile the LangGraph state machine once per process."""
+    global _compiled_graph
+    if _compiled_graph is None:
+        _compiled_graph = build_graph()
+    return _compiled_graph
+
+
 def run_query(query: str, conversation_history: list[dict] | None = None) -> GraphState:
     """
     Run a query through the compiled graph.
@@ -66,7 +77,7 @@ def run_query(query: str, conversation_history: list[dict] | None = None) -> Gra
         ValueError: propagated if no papers are ingested or the query is empty.
         RuntimeError: propagated if any Groq call fails after retries.
     """
-    app = build_graph()
+    app = _get_graph()
     initial_state: GraphState = {
         "query": query,
         "conversation_history": conversation_history or [],
