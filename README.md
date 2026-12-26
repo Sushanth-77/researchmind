@@ -20,8 +20,8 @@ full-corpus BM25 + dense RRF hybrid retrieval), and **LangGraph**
 Upload PDFs, ask grounded questions with page-level citations and explicit
 refusal, extract structured metadata, compare multiple papers, generate
 literature-review summaries, and query cross-paper entities (shared authors,
-metrics, and corpus summary) — all from a single stateless Streamlit app ready
-for **Hugging Face Spaces** (no Docker, no Neo4j, no uploaded PDFs saved to disk).
+metrics, and corpus summary) — all from a single Gradio app deployed on
+**Hugging Face Spaces** (no Docker, no Neo4j, no MCP, no uploaded PDFs saved to disk).
 
 [![Tests](https://github.com/Sushanth-77/researchmind/actions/workflows/tests.yml/badge.svg)](https://github.com/Sushanth-77/researchmind/actions/workflows/tests.yml)
 
@@ -50,8 +50,6 @@ for **Hugging Face Spaces** (no Docker, no Neo4j, no uploaded PDFs saved to disk
   JSON logging to `stdout` (no local log file leaks)
 - **Optional FastAPI REST API** — still available in `src/researchmind/api/`
   for programmatic integrations (also updated to in-memory ingestion)
-- **Optional MCP server** — install with `pip install -e ".[mcp]"` for local
-  Claude Desktop stdio integration
 
 ## Architecture
 
@@ -65,7 +63,7 @@ PDF upload (BytesIO, in memory)
                    LangGraph (compiled singleton) ──→ Groq (JSON mode)
                                     │
                                     ▼
-                 Streamlit App (`app.py`, HF Spaces ready)
+                  Gradio App (`app.py`, HF Spaces ready)
 ```
 
 ## Quick Start (Local)

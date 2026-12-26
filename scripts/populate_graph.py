@@ -1,7 +1,6 @@
 """
-Populate the Neo4j knowledge graph from all currently ingested papers.
-
-Requires Neo4j Desktop running locally and NEO4J_PASSWORD set in .env.
+Extract and cache structured metadata for all ingested papers and print
+the in-process entity summary (no external Neo4j server required).
 
 Run: python scripts/populate_graph.py
 """

@@ -1,5 +1,5 @@
 """
-Query the Neo4j knowledge graph via the graph_agent.
+Query the in-process entity/metadata graph via graph_agent (no Neo4j required).
 
 Run: python scripts/query_graph.py "your structural question"
 """
